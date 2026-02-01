@@ -222,3 +222,177 @@ def get_instrument_by_symbol(conn: sqlite3.Connection, symbol: str) -> Optional[
     )
     row = cur.fetchone()
     return dict(row) if row else None
+
+
+# -----------------------------
+# Price bars + refresh-log helpers
+# -----------------------------
+
+def upsert_price_bars(
+    conn: sqlite3.Connection,
+    instrument_id: int,
+    interval: str,
+    rows: Iterable[Dict],
+    source: str = "yfinance",
+    fetched_at: Optional[str] = None,
+) -> Tuple[int, int, int]:
+    """Upsert price bars for an instrument+interval.
+
+    Args:
+        conn: open sqlite connection
+        instrument_id: instruments.id
+        interval: data interval (e.g., '1d')
+        rows: iterable of dict-like objects with at least `bar_date` and `close`
+        source: provenance string (defaults to 'yfinance')
+        fetched_at: ISO timestamp to store in `fetched_at` (defaults to now())
+
+    Returns:
+        (inserted, updated, skipped)
+
+    Behavior:
+    - Compares incoming rows to existing rows for the same (instrument_id, interval, bar_date).
+    - Only performs INSERT/UPDATE for rows that are new or whose OHLCV values differ.
+    - Skips identical rows (counts as `skipped`).
+
+    Note: this function is intentionally synchronous and simple for the MVP.
+    """
+    import pandas as pd
+    from datetime import datetime
+
+    fetched_at = fetched_at or datetime.utcnow().replace(microsecond=0).isoformat() + "Z"
+
+    rows = list(rows)
+    if not rows:
+        return 0, 0, 0
+
+    # normalize possible DataFrame input
+    if isinstance(rows, pd.DataFrame):
+        df = rows
+        rows = df.to_dict(orient="records")
+
+    # require bar_date and close at minimum
+    for r in rows:
+        if "bar_date" not in r or "close" not in r:
+            raise ValueError("each price-bar row must contain at least 'bar_date' and 'close'")
+
+    bar_dates = [r["bar_date"] for r in rows]
+
+    # fetch existing rows for these dates
+    placeholder = ",".join(["?"] * len(bar_dates))
+    cur = conn.execute(
+        f"SELECT bar_date, open, high, low, close, adj_close, volume FROM price_bars WHERE instrument_id = ? AND interval = ? AND bar_date IN ({placeholder})",
+        tuple([instrument_id, interval] + bar_dates),
+    )
+    existing = {row["bar_date"]: (row["open"], row["high"], row["low"], row["close"], row["adj_close"], row["volume"]) for row in cur.fetchall()}
+
+    to_write = []
+    inserted = 0
+    updated = 0
+    skipped = 0
+
+    for r in rows:
+        key = r["bar_date"]
+        vals = (
+            _none_to_float(r.get("open")),
+            _none_to_float(r.get("high")),
+            _none_to_float(r.get("low")),
+            _none_to_float(r.get("close")),
+            _none_to_float(r.get("adj_close")),
+            _none_to_float(r.get("volume")),
+        )
+        if key not in existing:
+            inserted += 1
+            to_write.append((instrument_id, interval, key, *vals, source, fetched_at))
+        else:
+            if _row_values_differ(existing[key], vals):
+                updated += 1
+                to_write.append((instrument_id, interval, key, *vals, source, fetched_at))
+            else:
+                skipped += 1
+
+    if to_write:
+        sql = (
+            """
+            INSERT INTO price_bars
+              (instrument_id, interval, bar_date, open, high, low, close, adj_close, volume, source, fetched_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(instrument_id, interval, bar_date) DO UPDATE SET
+              open=excluded.open,
+              high=excluded.high,
+              low=excluded.low,
+              close=excluded.close,
+              adj_close=excluded.adj_close,
+              volume=excluded.volume,
+              source=excluded.source,
+              fetched_at=excluded.fetched_at
+            ;
+            """
+        )
+        cur = conn.cursor()
+        cur.executemany(sql, to_write)
+        conn.commit()
+
+    return inserted, updated, skipped
+
+
+def _none_to_float(v):
+    if v is None:
+        return None
+    try:
+        return float(v)
+    except Exception:
+        return None
+
+
+def _row_values_differ(existing_tuple, incoming_tuple, tol: float = 1e-12) -> bool:
+    """Compare two (open,high,low,close,adj_close,volume) tuples for inequality.
+
+    Uses a small tolerance for floats; treats None as distinct from numeric.
+    """
+    for a, b in zip(existing_tuple, incoming_tuple):
+        if a is None and b is None:
+            continue
+        if a is None or b is None:
+            return True
+        # numeric comparison
+        try:
+            if abs(float(a) - float(b)) > tol:
+                return True
+        except Exception:
+            # fallback to direct comparison
+            if a != b:
+                return True
+    return False
+
+
+def record_refresh_log(
+    conn: sqlite3.Connection,
+    instrument_id: int,
+    interval: str,
+    start_date: Optional[str],
+    end_date: Optional[str],
+    rows_inserted: int,
+    rows_updated: int,
+    status: str = "SUCCESS",
+    error_message: Optional[str] = None,
+) -> int:
+    """Insert a refresh_log row and return the inserted id."""
+    cur = conn.execute(
+        """
+        INSERT INTO refresh_log (instrument_id, interval, start_date, end_date, rows_inserted, rows_updated, status, error_message, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+        """,
+        (instrument_id, interval, start_date, end_date, rows_inserted, rows_updated, status, error_message),
+    )
+    conn.commit()
+    return cur.lastrowid
+
+
+def get_last_refreshed(conn: sqlite3.Connection, instrument_id: int, interval: str) -> Optional[str]:
+    """Return the latest `fetched_at` value for the given instrument+interval, or None."""
+    cur = conn.execute(
+        "SELECT MAX(fetched_at) as last FROM price_bars WHERE instrument_id = ? AND interval = ?",
+        (instrument_id, interval),
+    )
+    row = cur.fetchone()
+    return row["last"] if row and row["last"] is not None else None
