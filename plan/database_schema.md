@@ -3,7 +3,7 @@
 ## Purpose
 Persist cleaned market data for repeatable demos and to avoid repeated yfinance calls during development.
 
-**DB file (MVP):** `data/processed/market.db` (single-file SQLite)
+**DB file (MVP):** `data/market.db` (single-file SQLite)
 
 ---
 

@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+.env
+
+# OS / editor
+.DS_Store
+.vscode/
+
+# Data outputs
+data/*.db
+data/*.sqlite
+data/*.sqlite3
+
+!data/.gitkeep
+
+
