@@ -239,7 +239,7 @@ def get_price_bars_df(
     start: Optional[str] = None,
     end: Optional[str] = None,
     limit: Optional[int] = None,
-) -> "pd.DataFrame":
+)   -> "pd.DataFrame":
     """Return a pandas.DataFrame of price bars for metrics/serving.
 
     - Either `symbol` or `instrument_id` must be provided. If both are

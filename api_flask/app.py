@@ -23,6 +23,7 @@ from __future__ import annotations
 import importlib
 import logging
 from typing import Iterable, Optional
+from pathlib import Path
 
 from flask import Flask, Blueprint, jsonify, request
 
@@ -69,7 +70,11 @@ def create_app(register: Optional[Iterable[str]] = None, *, testing: bool = Fals
                   If None, a sensible default set is used.
         testing: enables testing mode on the Flask app (useful for pytest)
     """
-    app = Flask(__name__.split(".")[0])
+    # Provide an explicit root_path (resolves issues when import metadata is missing
+    # or when running under import hooks). This makes create_app robust for tests
+    # and for alternative import mechanisms.
+    root = Path(__file__).resolve().parent
+    app = Flask(__name__, root_path=str(root))
     app.config.from_mapping(TESTING=bool(testing))
 
     # logging: keep it quiet by default but visible in dev
