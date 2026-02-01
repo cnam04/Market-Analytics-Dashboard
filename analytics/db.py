@@ -230,6 +230,78 @@ def get_instrument_by_symbol(conn: sqlite3.Connection, symbol: str) -> Optional[
     return dict(row) if row else None
 
 
+def get_price_bars_df(
+    conn: sqlite3.Connection,
+    *,
+    symbol: Optional[str] = None,
+    instrument_id: Optional[int] = None,
+    interval: str = "1d",
+    start: Optional[str] = None,
+    end: Optional[str] = None,
+    limit: Optional[int] = None,
+) -> "pd.DataFrame":
+    """Return a pandas.DataFrame of price bars for metrics/serving.
+
+    - Either `symbol` or `instrument_id` must be provided. If both are
+      provided, `instrument_id` takes precedence.
+    - `start` / `end` are optional ISO dates (inclusive).
+    - Returned DataFrame always contains at least the columns:
+      ['bar_date','open','high','low','close','adj_close','volume'] when present
+      in the DB; missing columns are added as nulls to preserve schema.
+
+    The DataFrame is sorted by `bar_date` ascending and `bar_date` is a
+    timezone-naive pandas.Timestamp column suitable for downstream metrics.
+    """
+    import pandas as pd
+
+    if instrument_id is None and symbol is None:
+        raise ValueError("either instrument_id or symbol must be provided")
+
+    if instrument_id is None:
+        inst = get_instrument_by_symbol(conn, symbol)
+        if not inst:
+            raise ValueError(f"symbol not found: {symbol}")
+        instrument_id = inst["id"]
+
+    sql = [
+        "SELECT bar_date, open, high, low, close, adj_close, volume, source, fetched_at",
+        "FROM price_bars",
+        "WHERE instrument_id = ? AND interval = ?",
+    ]
+    params: list = [instrument_id, interval]
+    if start:
+        sql.append("AND bar_date >= ?")
+        params.append(start)
+    if end:
+        sql.append("AND bar_date <= ?")
+        params.append(end)
+    sql.append("ORDER BY bar_date ASC")
+    if limit:
+        sql.append("LIMIT ?")
+        params.append(int(limit))
+
+    q = " ".join(sql)
+    cur = conn.execute(q, tuple(params))
+    rows = [dict(r) for r in cur.fetchall()]
+    if not rows:
+        # return empty frame with canonical columns
+        cols = ["bar_date", "open", "high", "low", "close", "adj_close", "volume"]
+        return pd.DataFrame(columns=cols)
+
+    df = pd.DataFrame(rows)
+    # coerce and normalize
+    df["bar_date"] = pd.to_datetime(df["bar_date"]).dt.tz_localize(None)
+    # ensure canonical columns exist
+    for c in ["open", "high", "low", "close", "adj_close", "volume"]:
+        if c not in df.columns:
+            df[c] = pd.NA
+
+    # keep stable column order for callers
+    cols = ["bar_date", "open", "high", "low", "close", "adj_close", "volume", "source", "fetched_at"]
+    df = df.loc[:, [c for c in cols if c in df.columns]]
+    return df
+
+
 # -----------------------------
 # Price bars + refresh-log helpers
 # -----------------------------
