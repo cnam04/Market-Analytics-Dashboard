@@ -27,13 +27,21 @@ def test_last_close_and_returns():
 
 
 def test_rolling_volatility_and_ma():
-    # linear series has constant returns -> rolling vol should be ~0
-    df = make_linear_series(n=30, start=10.0, step=1.0)
-    vol = M.rolling_volatility(df, window=3, annualize=False)
-    assert vol.dropna().max() == pytest.approx(0.0)
+    # geometric series with constant percent returns -> rolling vol should be ~0
+    def make_geom_series(n=30, start=10.0, rate=0.01):
+        dates = pd.date_range("2024-01-01", periods=n, freq="D")
+        closes = [start * ((1.0 + rate) ** i) for i in range(n)]
+        return pd.DataFrame({"bar_date": dates, "close": closes})
 
+    g = make_geom_series(n=30, start=10.0, rate=0.01)
+    vol = M.rolling_volatility(g, window=3, annualize=False)
+    assert vol.dropna().max() == pytest.approx(0.0, abs=1e-12)
+
+    # linear series is fine for MA check — compute expected from the input to avoid hard-coded offsets
+    df = make_linear_series(n=30, start=10.0, step=1.0)
     ma = M.rolling_moving_average(df, window=3)
-    assert ma.iloc[-1] == pytest.approx((27.0 + 28.0 + 29.0) / 3.0)
+    expected_ma = df["close"].iloc[-3:].mean()
+    assert ma.iloc[-1] == pytest.approx(expected_ma)
 
 
 def test_max_drawdown():

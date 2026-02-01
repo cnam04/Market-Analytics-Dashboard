@@ -70,7 +70,8 @@ def rolling_volatility(df: pd.DataFrame, window: int = 20, annualize: bool = Tru
     """
     out = _ensure_df(df)
     rets = out["close"].pct_change().replace([np.inf, -np.inf], np.nan)
-    rv = rets.rolling(window=window).std()
+    # use population std (ddof=0) for realized volatility and annualize
+    rv = rets.rolling(window=window).std(ddof=0)
     if annualize:
         rv = rv * sqrt(252)
     return rv
@@ -79,7 +80,7 @@ def rolling_volatility(df: pd.DataFrame, window: int = 20, annualize: bool = Tru
 def max_drawdown(df: pd.DataFrame) -> float:
     """Maximum drawdown over the period (negative decimal, e.g. -0.2 == -20%)."""
     out = _ensure_df(df)
-    close = out["close"].fillna(method="ffill")
+    close = out["close"].ffill()
     if close.dropna().empty:
         return float("nan")
     cummax = close.cummax()
