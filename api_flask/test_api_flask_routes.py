@@ -23,14 +23,107 @@ def test_root_and_blueprints():
 
 
 def test_metrics_placeholder_response():
+    """Removed: placeholder test made no sense with real implementation (tested non-existent symbol but expected 200).
+    
+    Use test_metrics_not_found for 404 testing and test_metrics_with_real_data for happy path.
+    """
+    pass
+
+
+def test_metrics_not_found():
+    """GET /metrics/<unknown> should return 404."""
     app = create_app(testing=True)
     client = app.test_client()
 
-    r = client.get("/metrics/ZZZZ")
+    r = client.get("/metrics/DOESNOTEXIST")
+    assert r.status_code == 404
+
+
+def test_metrics_with_real_data(monkeypatch):
+    """GET /metrics/<symbol> with seed data should return computed KPIs."""
+    from analytics import db as adb
+
+    conn = adb.create_connection(":memory:")
+    adb.init_schema(conn)
+    adb.upsert_instruments(conn, [{"symbol": "TST", "name": "Test"}])
+    inst = adb.get_instrument_by_symbol(conn, "TST")
+
+    # seed 25 price bars (enough for default vol_window=20 and ma_window=20)
+    rows = [{"bar_date": f"2020-01-{i+1:02d}", "close": 100.0 + i*0.5} for i in range(25)]
+    adb.upsert_price_bars(conn, inst["id"], "1d", rows)
+
+    monkeypatch.setattr("analytics.db.create_connection", lambda *a, **k: conn, raising=False)
+
+    app = create_app(testing=True)
+    client = app.test_client()
+
+    r = client.get("/metrics/TST")
     assert r.status_code == 200
     j = r.get_json()
-    assert j["symbol"] == "ZZZZ"
+    assert j["symbol"] == "TST"
+    assert j["interval"] == "1d"
+    assert j["rows_used"] == 25
     assert "kpis" in j
+    kpis = j["kpis"]
+    assert "last_close" in kpis
+    assert "returns" in kpis
+    assert "rolling_volatility" in kpis
+    assert "moving_average" in kpis
+    assert "max_drawdown" in kpis
+    assert "series" in kpis
+
+
+def test_metrics_insufficient_data(monkeypatch):
+    """GET /metrics/<symbol> with too few rows should return 400."""
+    from analytics import db as adb
+
+    conn = adb.create_connection(":memory:")
+    adb.init_schema(conn)
+    adb.upsert_instruments(conn, [{"symbol": "TST", "name": "Test"}])
+    inst = adb.get_instrument_by_symbol(conn, "TST")
+
+    # seed only 5 rows (less than default vol_window=20)
+    rows = [{"bar_date": f"2020-01-{i+1:02d}", "close": 100.0} for i in range(5)]
+    adb.upsert_price_bars(conn, inst["id"], "1d", rows)
+
+    monkeypatch.setattr("analytics.db.create_connection", lambda *a, **k: conn, raising=False)
+
+    app = create_app(testing=True)
+    client = app.test_client()
+
+    r = client.get("/metrics/TST")
+    assert r.status_code == 400
+
+
+def test_metrics_series_endpoint(monkeypatch):
+    """GET /metrics/<symbol>/series should return time-series overlays."""
+    from analytics import db as adb
+
+    conn = adb.create_connection(":memory:")
+    adb.init_schema(conn)
+    adb.upsert_instruments(conn, [{"symbol": "TST", "name": "Test"}])
+    inst = adb.get_instrument_by_symbol(conn, "TST")
+
+    rows = [{"bar_date": f"2020-01-{i+1:02d}", "close": 100.0 + i*0.5} for i in range(25)]
+    adb.upsert_price_bars(conn, inst["id"], "1d", rows)
+
+    monkeypatch.setattr("analytics.db.create_connection", lambda *a, **k: conn, raising=False)
+
+    app = create_app(testing=True)
+    client = app.test_client()
+
+    r = client.get("/metrics/TST/series")
+    assert r.status_code == 200
+    j = r.get_json()
+    assert j["symbol"] == "TST"
+    assert j["interval"] == "1d"
+    assert "series" in j
+    series = j["series"]
+    assert "volatility" in series
+    assert "ma" in series
+    # series should be list of [date, value] pairs
+    assert isinstance(series["volatility"], list)
+    assert isinstance(series["ma"], list)
 
 
 def test_timeseries_placeholder_response():
@@ -45,15 +138,47 @@ def test_timeseries_placeholder_response():
 
 
 def test_refresh_endpoint_validation():
+    """POST /refresh with missing symbol should return 400."""
     app = create_app(testing=True)
     client = app.test_client()
 
     r = client.post("/refresh/", json={})
     assert r.status_code == 400
 
-    r2 = client.post("/refresh/", json={"symbol": "ZZZZ", "dry_run": True})
-    assert r2.status_code in (200, 202)
-    assert r2.get_json()["symbol"] == "ZZZZ"
+
+def test_refresh_endpoint_with_seeded_symbol(monkeypatch):
+    """POST /refresh with a real symbol should call refresh_symbol and return 200."""
+    from analytics import db as adb
+
+    conn = adb.create_connection(":memory:")
+    adb.init_schema(conn)
+    adb.upsert_instruments(conn, [{"symbol": "AAPL", "name": "Test"}])
+    inst = adb.get_instrument_by_symbol(conn, "AAPL")
+
+    # seed some price bars so refresh has data to work with
+    rows = [{"bar_date": f"2020-01-{i+1:02d}", "close": 100.0 + i*0.5} for i in range(10)]
+    adb.upsert_price_bars(conn, inst["id"], "1d", rows)
+
+    monkeypatch.setattr("analytics.db.create_connection", lambda *a, **k: conn, raising=False)
+
+    app = create_app(testing=True)
+    client = app.test_client()
+
+    r = client.post("/refresh/", json={"symbol": "AAPL", "dry_run": True})
+    assert r.status_code == 200
+    j = r.get_json()
+    assert j["symbol"] == "AAPL"
+    assert j["dry_run"] is True
+    assert "result" in j
+
+
+def test_refresh_endpoint_invalid_symbol():
+    """POST /refresh with non-existent symbol should return 500."""
+    app = create_app(testing=True)
+    client = app.test_client()
+
+    r = client.post("/refresh/", json={"symbol": "ZZZZ", "dry_run": True})
+    assert r.status_code == 500
 
 
 def test_health_endpoint_degraded_if_db_fails(monkeypatch):

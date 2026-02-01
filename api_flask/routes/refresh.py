@@ -1,24 +1,37 @@
-"""Skeleton refresh API blueprint.
+"""Refresh API blueprint for Market Analytics Dashboard.
 
 Endpoints:
-- POST /refresh  -> trigger a refresh for a symbol (developer-only; idempotent)
+- POST /refresh  -> trigger a refresh for a symbol (idempotent)
 
 Request JSON:
-  { "symbol": "AAPL", "interval": "1d", "dry_run": true }
+  { "symbol": "AAPL", "interval": "1d", "dry_run": false }
 
 Behavior:
-- Calls into `analytics.refresh.refresh_symbol` when available.
-- Returns a `refresh_log`-like summary (rows_inserted/updated) or a placeholder.
+- Calls `analytics.refresh.refresh_symbol()` to fetch/transform/upsert price bars.
+- Returns the refresh result (rows_inserted, rows_updated, status) or an error.
+- dry_run=true shows what would be done without persisting.
 """
 from __future__ import annotations
 
 from flask import Blueprint, jsonify, request, abort
+from werkzeug.exceptions import HTTPException
 
 bp = Blueprint("refresh", __name__, url_prefix="/refresh")
 
 
-@bp.post("/")
+@bp.post("/", strict_slashes=False)
 def post_refresh():
+    """Trigger a refresh for a symbol.
+    
+    Request JSON:
+      - symbol: required, ticker symbol (e.g., "AAPL")
+      - interval: optional, data interval (default: "1d")
+      - dry_run: optional, if true, preview only (default: false)
+    
+    Returns 400 if symbol is missing.
+    Returns 200 on success with result summary.
+    Returns 500 on error.
+    """
     payload = request.get_json() or {}
     symbol = (payload.get("symbol") or payload.get("ticker"))
     if not symbol:
@@ -31,8 +44,14 @@ def post_refresh():
         from analytics.refresh import refresh_symbol
 
         result = refresh_symbol(symbol.upper(), interval=interval, dry_run=dry_run)
-        # refresh_symbol returns a dict-like summary in the current codebase
-        return jsonify({"symbol": symbol.upper(), "result": result})
+        return jsonify({
+            "symbol": symbol.upper(),
+            "interval": interval,
+            "dry_run": dry_run,
+            "result": result,
+        }), 200
+
+    except HTTPException:
+        raise  # re-raise HTTP errors
     except Exception as exc:
-        # for skeleton, return a plausible placeholder
-        return jsonify({"symbol": symbol.upper(), "result": {"rows_inserted": 0, "rows_updated": 0, "status": "SKIPPED", "error": str(exc)}}), 202
+        abort(500, f"refresh failed: {str(exc)}")

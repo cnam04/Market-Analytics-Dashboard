@@ -1,42 +1,133 @@
-"""Skeleton metrics API blueprint.
+"""Metrics API blueprint for Market Analytics Dashboard.
 
 Endpoints:
-- GET /metrics/<symbol>  -> returns KPI payload (placeholder)
-- GET /metrics/<symbol>/series -> returns series overlays (placeholder)
+- GET /metrics/<symbol>  -> returns KPI payload (last_close, returns, volatility, max_drawdown, MA)
+- GET /metrics/<symbol>/series -> returns time-series data for chart overlays
 
 Behavior:
-- Returns 404 if symbol not found (uses analytics.db.get_instrument_by_symbol when available)
-- Returns serializable placeholder structure so frontend can be wired.
+- Returns 404 if symbol not found in the database.
+- Returns 400 if insufficient price data to compute metrics.
+- Supports query params: interval (default 1d), vol_window (default 20), ma_window (default 20).
 """
 from __future__ import annotations
 
-from flask import Blueprint, jsonify, current_app, request
+from flask import Blueprint, jsonify, request, abort
+from werkzeug.exceptions import HTTPException
 
 bp = Blueprint("metrics", __name__, url_prefix="/metrics")
 
 
-@bp.get("/<symbol>")
+@bp.get("/<symbol>", strict_slashes=False)
 def get_metrics(symbol: str):
-    """Return KPIs for a symbol (placeholder)."""
-    # lightweight integration: attempt to load real KPIs if analytics available
+    """Return KPIs for a symbol.
+    
+    Query params:
+      - interval: data interval (default: 1d)
+      - vol_window: rolling volatility window in days (default: 20)
+      - ma_window: moving average window in days (default: 20)
+      - limit: max price bars to fetch (default: None, all available)
+    
+    Returns 404 if symbol not found.
+    Returns 400 if insufficient price data to compute metrics.
+    """
     try:
-        from analytics.db import create_connection, get_price_bars_df
+        from analytics.db import create_connection, get_instrument_by_symbol, get_price_bars_df
         from analytics.metrics import compute_kpis, metrics_to_api_payload
 
+        symbol_upper = symbol.upper()
+        interval = request.args.get("interval", "1d")
+        vol_window = int(request.args.get("vol_window", 20))
+        ma_window = int(request.args.get("ma_window", 20))
+        limit = request.args.get("limit")
+        if limit:
+            limit = int(limit)
+
         conn = create_connection()
-        df = get_price_bars_df(conn, symbol=symbol, interval=request.args.get("interval", "1d"))
-        kpis = compute_kpis(df)
+        
+        # Check if symbol exists
+        inst = get_instrument_by_symbol(conn, symbol_upper)
+        if not inst:
+            abort(404, f"symbol {symbol_upper} not found")
+
+        # Fetch price bars
+        df = get_price_bars_df(
+            conn,
+            symbol=symbol_upper,
+            interval=interval,
+            limit=limit,
+        )
+
+        # Require minimum data to compute metrics
+        if len(df) < max(vol_window, ma_window):
+            abort(400, f"insufficient price data: {len(df)} rows, need at least {max(vol_window, ma_window)}")
+
+        # Compute KPIs
+        kpis = compute_kpis(
+            df,
+            vol_window=vol_window,
+            ma_window=ma_window,
+            series_windows=("vol", "ma"),  # always include series for chart overlays
+        )
         payload = metrics_to_api_payload(kpis)
-        return jsonify({"symbol": symbol.upper(), "kpis": payload})
-    except Exception:
-        # graceful fallback for skeleton: return shape-only payload
+
         return jsonify({
-            "symbol": symbol.upper(),
-            "kpis": {"last_close": None, "returns": {}, "rolling_volatility": None, "moving_average": None, "max_drawdown": None, "series": {}},
+            "symbol": symbol_upper,
+            "interval": interval,
+            "kpis": payload,
+            "rows_used": len(df),
         })
 
+    except HTTPException:
+        raise  # re-raise HTTP errors so they return the intended status code
+    except ValueError as ve:
+        abort(400, str(ve))
+    except Exception as exc:
+        abort(500, f"internal error: {str(exc)}")
 
-@bp.get("/<symbol>/series")
+
+@bp.get("/<symbol>/series", strict_slashes=False)
 def get_metric_series(symbol: str):
-    """Return overlay series for charts (placeholder)."""
-    return jsonify({"symbol": symbol.upper(), "series": {"volatility": [], "ma": []}})
+    """Return time-series overlay data for charts.
+    
+    Query params:
+      - interval: data interval (default: 1d)
+      - vol_window: rolling volatility window in days (default: 20)
+      - ma_window: moving average window in days (default: 20)
+    
+    Returns the same `series` object from compute_kpis() (volatility and MA as date/value pairs).
+    """
+    try:
+        from analytics.db import create_connection, get_instrument_by_symbol, get_price_bars_df
+        from analytics.metrics import compute_kpis
+
+        symbol_upper = symbol.upper()
+        interval = request.args.get("interval", "1d")
+        vol_window = int(request.args.get("vol_window", 20))
+        ma_window = int(request.args.get("ma_window", 20))
+
+        conn = create_connection()
+        
+        inst = get_instrument_by_symbol(conn, symbol_upper)
+        if not inst:
+            abort(404, f"symbol {symbol_upper} not found")
+
+        df = get_price_bars_df(conn, symbol=symbol_upper, interval=interval)
+
+        if len(df) < max(vol_window, ma_window):
+            abort(400, f"insufficient price data for series: {len(df)} rows")
+
+        kpis = compute_kpis(df, vol_window=vol_window, ma_window=ma_window, series_windows=("vol", "ma"))
+        series = kpis.get("series", {})
+
+        return jsonify({
+            "symbol": symbol_upper,
+            "interval": interval,
+            "series": series,
+        })
+
+    except HTTPException:
+        raise  # re-raise HTTP errors so they return the intended status code
+    except ValueError as ve:
+        abort(400, str(ve))
+    except Exception as exc:
+        abort(500, f"internal error: {str(exc)}")
