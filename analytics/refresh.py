@@ -56,27 +56,26 @@ def refresh_symbol(
     # 1) fetch (may raise FetchError)
     df, meta = fetch_mod.fetch_price_history(symbol, start=start, end=end, interval=interval)
 
-    # 2) minimal shaping to match DB expectations
-    # ensure required columns exist
-    required = {"bar_date", "close"}
-    if not required.issubset(set(df.columns)):
-        raise RuntimeError(f"fetch returned DataFrame missing required columns: {required - set(df.columns)}")
+    # 2) run cleaning/transformation pipeline (use transform to prepare DB-ready rows)
+    from analytics import transform as transform_mod
 
-    # optionally fill adj_close if missing (simple fallback: copy close)
-    if "adj_close" not in df.columns:
-        df["adj_close"] = pd.NA
-
-    # limit the columns to the DB-friendly set (keep extras for debugging)
-    write_cols = [c for c in ["bar_date", "open", "high", "low", "close", "adj_close", "volume"] if c in df.columns]
-    df_to_write = df[write_cols].copy()
+    # cleaned df + list-of-dicts ready for upsert (enforce exact DB schema)
+    cleaned, rows = transform_mod.transform_and_prepare(
+        df,
+        require_non_empty=True,
+        ffill_limit=None,
+        dedupe_keep="last",
+        enforce_schema_columns=True,
+    )
 
     summary = dict(symbol=symbol.upper(), rows_fetched=int(df.shape[0]), interval=interval)
     if dry_run:
-        summary.update({"dry_run": True, "columns": list(df.columns)})
+        # provide a compact preview for dev inspection
+        summary.update({"dry_run": True, "columns": list(cleaned.columns), "rows_preview": min(5, len(rows))})
         return summary
 
-    # 3) upsert into price_bars
-    inserted, updated, skipped = db.upsert_price_bars(conn, inst["id"], interval, df_to_write.to_dict(orient="records"), source=meta.get("source", "yfinance"), fetched_at=meta.get("fetched_at"))
+    # 3) upsert into price_bars using cleaned rows
+    inserted, updated, skipped = db.upsert_price_bars(conn, inst["id"], interval, rows, source=meta.get("source", "yfinance"), fetched_at=meta.get("fetched_at"))
     summary.update({"inserted": inserted, "updated": updated, "skipped": skipped, "fetched_at": meta.get("fetched_at")})
 
     # 4) write refresh log (best-effort)

@@ -185,8 +185,13 @@ def upsert_instruments(conn: sqlite3.Connection, rows: Iterable[Dict]) -> Tuple[
         ;
         """
     )
+    from datetime import datetime
+
     params = []
+    now = datetime.utcnow().replace(microsecond=0).isoformat() + "Z"
     for r in rows:
+        created_at = r.get("created_at") or now
+        updated_at = r.get("updated_at") or now
         params.append(
             (
                 r["symbol"].upper(),
@@ -194,10 +199,10 @@ def upsert_instruments(conn: sqlite3.Connection, rows: Iterable[Dict]) -> Tuple[
                 r.get("asset_class"),
                 r.get("currency", "USD"),
                 int(r.get("is_active", 1)),
-                r.get("yfinance_ticker", r.get("symbol")).upper(),
+                (r.get("yfinance_ticker", r.get("symbol")) or r["symbol"]).upper(),
                 r.get("notes"),
-                r.get("created_at"),
-                r.get("updated_at"),
+                created_at,
+                updated_at,
             )
         )
     cur.executemany(sql, params)
