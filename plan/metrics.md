@@ -203,7 +203,7 @@ Example response (abridged):
 
 ---
 
-## Implementation notes for engineers
+## Implementation notes
 - Always call `analytics.db.get_price_bars_df()` to get canonical input for metrics.
 - Keep metric functions pure and fast (operate on in-memory DataFrame). Unit-test each function.
 - The API should return raw numeric values and let the UI format (rounding, percent signs).
@@ -224,11 +224,3 @@ vol20 = rets.rolling(window=20).std(ddof=0) * np.sqrt(252)
 cummax = df['close'].cummax()
 max_dd = (df['close'] / cummax - 1.0).min()
 ```
-
----
-
-If you want, I can now:
-- (A) implement the `GET /metrics` Flask endpoint (with OpenAPI spec & tests), or
-- (B) wire the Streamlit KPI cards to call the API and render overlays.
-
-Which should I do next? 🔧
