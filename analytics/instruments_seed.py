@@ -102,7 +102,8 @@ _CANONICAL_INSTRUMENTS: List[Dict[str, Optional[str]]] = [
 
 def _utc_now_iso() -> str:
     """Return current UTC time as an ISO-8601 string (Z suffix)."""
-    return datetime.utcnow().replace(microsecond=0).isoformat() + "Z"
+    from datetime import timezone
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def get_seed_rows(timestamp: Optional[str] = None) -> List[Dict]:

@@ -185,10 +185,11 @@ def upsert_instruments(conn: sqlite3.Connection, rows: Iterable[Dict]) -> Tuple[
         ;
         """
     )
-    from datetime import datetime
+    from datetime import datetime, timezone
 
     params = []
-    now = datetime.utcnow().replace(microsecond=0).isoformat() + "Z"
+    # timezone-aware UTC timestamp, formatted with trailing Z
+    now = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     for r in rows:
         created_at = r.get("created_at") or now
         updated_at = r.get("updated_at") or now
@@ -264,7 +265,8 @@ def upsert_price_bars(
     import pandas as pd
     from datetime import datetime
 
-    fetched_at = fetched_at or datetime.utcnow().replace(microsecond=0).isoformat() + "Z"
+    from datetime import timezone
+    fetched_at = fetched_at or datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
     rows = list(rows)
     if not rows:
