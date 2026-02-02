@@ -82,7 +82,7 @@ def create_app(register: Optional[Iterable[str]] = None, *, testing: bool = Fals
         logging.basicConfig(level=logging.INFO)
 
     # default set of route modules to attempt to register
-    default_routes = ("health", "metrics", "timeseries", "refresh")
+    default_routes = ("health", "symbols", "metrics", "timeseries", "refresh")
     for name in (tuple(register) if register is not None else default_routes):
         _register_blueprint_if_available(app, name)
 

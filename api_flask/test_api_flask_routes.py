@@ -20,6 +20,7 @@ def test_root_and_blueprints():
     assert "metrics" in names
     assert "timeseries" in names
     assert "refresh" in names
+    assert "symbols" in names
 
 
 def test_metrics_placeholder_response():
@@ -249,3 +250,28 @@ def test_health_endpoint_with_db_ok_and_symbol(monkeypatch):
     assert j["checks"]["symbol"]["found"] is True
     # last_refreshed should be present (string ISO timestamp)
     assert j["checks"]["symbol"]["last_refreshed"] is not None
+
+
+def test_symbols_endpoint(monkeypatch):
+    """GET /symbols should return list of available symbols."""
+    from analytics import db as adb
+
+    conn = adb.create_connection(":memory:")
+    adb.init_schema(conn)
+    adb.upsert_instruments(conn, [
+        {"symbol": "TST", "name": "Test", "asset_class": "Equity"},
+        {"symbol": "BND", "name": "Bonds", "asset_class": "Fixed Income"},
+    ])
+
+    monkeypatch.setattr("analytics.db.create_connection", lambda *a, **k: conn, raising=False)
+
+    app = create_app(testing=True)
+    client = app.test_client()
+
+    r = client.get("/symbols")
+    assert r.status_code == 200
+    j = r.get_json()
+    assert "symbols" in j
+    assert len(j["symbols"]) == 2
+    assert j["symbols"][0]["symbol"] == "BND"  # sorted by symbol
+    assert j["symbols"][1]["symbol"] == "TST"

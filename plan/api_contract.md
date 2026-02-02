@@ -44,31 +44,79 @@ HTTP codes: 200 (OK), 400 (Bad Request), 404 (Not Found), 500 (Server Error).
 ## Endpoints (MVP)
 
 ### GET /health
-- Purpose: quick heartbeat
-- Response: `{ success: true, data: { status: "ok" }, meta: { as_of } }`
+- Purpose: quick heartbeat and component status check
+- Response: `{ "status": "ok" | "degraded", "checks": { "db": { "ok": true/false, ... } } }`
 
 ### GET /symbols
-- Purpose: supported-symbols dropdown
+- Purpose: list all available instrument symbols for dropdown/selection
 - Response example:
-  `{ "success": true, "data": { "supported_symbols": ["USO","UNG","XLE","SPY"] } }`
+  ```json
+  {
+    "symbols": [
+      { "symbol": "USO", "name": "Oil ETF", "asset_class": "Commodity", "currency": "USD" },
+      { "symbol": "UNG", "name": "Natural Gas ETF", "asset_class": "Commodity", "currency": "USD" },
+      { "symbol": "XLE", "name": "Energy Select Sector", "asset_class": "Equity", "currency": "USD" }
+    ]
+  }
+  ```
+
+### GET /timeseries/<symbol>
+- Purpose: cleaned OHLCV for charting
+- Query params: `interval` (default `1d`), `start`, `end`, `limit`
+- Response:
+  ```json
+  {
+    "symbol": "SPY",
+    "interval": "1d",
+    "rows": [
+      { "bar_date": "2025-01-30", "open": 410.0, "high": 412.5, "low": 409.8, "close": 411.2, "adj_close": 411.2, "volume": 50000000 }
+    ],
+    "meta": { "cached": true, "last_refreshed": "2025-01-31T12:00:00Z" }
+  }
+  ```
+- Returns 404 if symbol not found; 200 with empty array if no data in range
+
+### GET /metrics/<symbol>
+- Purpose: KPI snapshot + metric series for overlays
+- Query params: `interval` (default `1d`), `vol_window` (default `20`), `ma_window` (default `20`), `limit`
+- Response:
+  ```json
+  {
+    "symbol": "SPY",
+    "interval": "1d",
+    "kpis": {
+      "last_close": 411.2,
+      "returns": { "1d": 0.0015, "5d": 0.012, "21d": 0.05 },
+      "rolling_volatility": 0.15,
+      "moving_average": 410.5,
+      "max_drawdown": -0.08,
+      "series": {
+        "volatility": [["2025-01-30", 0.15], ["2025-01-31", 0.145]],
+        "ma": [["2025-01-30", 410.5], ["2025-01-31", 410.6]]
+      }
+    },
+    "rows_used": 252,
+    "meta": { "cached": true, "last_refreshed": "2025-01-31T12:00:00Z" }
+  }
+  ```
+- Returns 404 if symbol not found; 400 if insufficient data to compute metrics
 
 ### POST /refresh
-- Purpose: force-fetch → clean → persist
-- Body (JSON): `{ "symbol": "SPY", "interval": "1d", "start": "2024-01-01", "end": "2025-01-01" }`
-- Behaviour: sensible defaults if dates missing (e.g., last 2 years)
-- Response (success):
-  `{ "symbol": "SPY", "interval": "1d", "rows_inserted": 250, "rows_updated": 0, "fetched_range": {"start":"...","end":"..."}, "as_of": "..." }`
-
-### GET /timeseries
-- Purpose: cleaned OHLCV for charting
-- Query params: `symbol` (required), `interval` (default `1d`), `start`, `end`, `limit`
-- Response keys: `symbol`, `interval`, `start`, `end`, `rows: [{ date, open, high, low, close, adj_close?, volume? }]`, `meta` (source/last_refreshed/cached)
-
-### GET /metrics
-- Purpose: KPI snapshot + metric series for overlays
-- Query params: `symbol` (required), `interval`, `window` (default `20`), `start`, `end`
-- Response (abridged):
-  `{ "symbol":"SPY", "window":20, "latest": { "last_close": 410.2, "return_1d": 0.005 }, "series": { "dates": [...], "close": [...], "ma": [...] }, "meta": { "as_of":"...", "computed_from_rows": 500 }}`
+- Purpose: trigger fetch → clean → persist for a symbol
+- Request body (JSON):
+  ```json
+  { "symbol": "SPY", "interval": "1d", "dry_run": false }
+  ```
+- Response (success, 200):
+  ```json
+  {
+    "symbol": "SPY",
+    "interval": "1d",
+    "dry_run": false,
+    "result": { "rows_inserted": 10, "rows_updated": 2, "status": "SUCCESS" }
+  }
+  ```
+- Returns 400 if symbol is missing; 500 on refresh failure
 
 ---
 
