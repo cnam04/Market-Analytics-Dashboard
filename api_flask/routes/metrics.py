@@ -31,7 +31,7 @@ def get_metrics(symbol: str):
     Returns 400 if insufficient price data to compute metrics.
     """
     try:
-        from analytics.db import create_connection, get_instrument_by_symbol, get_price_bars_df
+        from analytics.db import create_connection, get_instrument_by_symbol, get_price_bars_df, get_last_refreshed
         from analytics.metrics import compute_kpis, metrics_to_api_payload
 
         symbol_upper = symbol.upper()
@@ -69,12 +69,18 @@ def get_metrics(symbol: str):
             series_windows=("vol", "ma"),  # always include series for chart overlays
         )
         payload = metrics_to_api_payload(kpis)
+        last_refreshed = get_last_refreshed(conn, inst["id"], interval)
+        meta = {
+            "cached": bool(last_refreshed),
+            "last_refreshed": last_refreshed,
+        }
 
         return jsonify({
             "symbol": symbol_upper,
             "interval": interval,
             "kpis": payload,
             "rows_used": len(df),
+            "meta": meta,
         })
 
     except HTTPException:
@@ -97,7 +103,7 @@ def get_metric_series(symbol: str):
     Returns the same `series` object from compute_kpis() (volatility and MA as date/value pairs).
     """
     try:
-        from analytics.db import create_connection, get_instrument_by_symbol, get_price_bars_df
+        from analytics.db import create_connection, get_instrument_by_symbol, get_price_bars_df, get_last_refreshed
         from analytics.metrics import compute_kpis
 
         symbol_upper = symbol.upper()
@@ -118,11 +124,17 @@ def get_metric_series(symbol: str):
 
         kpis = compute_kpis(df, vol_window=vol_window, ma_window=ma_window, series_windows=("vol", "ma"))
         series = kpis.get("series", {})
+        last_refreshed = get_last_refreshed(conn, inst["id"], interval)
+        meta = {
+            "cached": bool(last_refreshed),
+            "last_refreshed": last_refreshed,
+        }
 
         return jsonify({
             "symbol": symbol_upper,
             "interval": interval,
             "series": series,
+            "meta": meta,
         })
 
     except HTTPException:

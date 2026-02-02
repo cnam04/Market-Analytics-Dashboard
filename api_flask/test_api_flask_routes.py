@@ -71,6 +71,9 @@ def test_metrics_with_real_data(monkeypatch):
     assert "moving_average" in kpis
     assert "max_drawdown" in kpis
     assert "series" in kpis
+    assert "meta" in j
+    assert j["meta"]["cached"] is True
+    assert j["meta"]["last_refreshed"] is not None
 
 
 def test_metrics_insufficient_data(monkeypatch):
@@ -118,6 +121,9 @@ def test_metrics_series_endpoint(monkeypatch):
     assert j["symbol"] == "TST"
     assert j["interval"] == "1d"
     assert "series" in j
+    assert "meta" in j
+    assert j["meta"]["cached"] is True
+    assert j["meta"]["last_refreshed"] is not None
     series = j["series"]
     assert "volatility" in series
     assert "ma" in series
@@ -126,15 +132,31 @@ def test_metrics_series_endpoint(monkeypatch):
     assert isinstance(series["ma"], list)
 
 
-def test_timeseries_placeholder_response():
+def test_timeseries_with_real_data(monkeypatch):
+    """GET /timeseries/<symbol> should return rows + meta when data exists."""
+    from analytics import db as adb
+
+    conn = adb.create_connection(":memory:")
+    adb.init_schema(conn)
+    adb.upsert_instruments(conn, [{"symbol": "TST", "name": "Test"}])
+    inst = adb.get_instrument_by_symbol(conn, "TST")
+
+    rows = [{"bar_date": f"2020-01-{i+1:02d}", "close": 100.0 + i} for i in range(3)]
+    adb.upsert_price_bars(conn, inst["id"], "1d", rows)
+
+    monkeypatch.setattr("analytics.db.create_connection", lambda *a, **k: conn, raising=False)
+
     app = create_app(testing=True)
     client = app.test_client()
 
-    r = client.get("/timeseries/XLE")
+    r = client.get("/timeseries/TST")
     assert r.status_code == 200
     j = r.get_json()
-    assert j["symbol"] == "XLE"
+    assert j["symbol"] == "TST"
     assert isinstance(j["rows"], list)
+    assert "meta" in j
+    assert j["meta"]["cached"] is True
+    assert j["meta"]["last_refreshed"] is not None
 
 
 def test_refresh_endpoint_validation():

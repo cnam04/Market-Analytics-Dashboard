@@ -31,7 +31,7 @@ def get_timeseries(symbol: str):
     Returns 200 with empty list if symbol exists but no data in date range.
     """
     try:
-        from analytics.db import create_connection, get_instrument_by_symbol, get_price_bars_df
+        from analytics.db import create_connection, get_instrument_by_symbol, get_price_bars_df, get_last_refreshed
 
         symbol_upper = symbol.upper()
         interval = request.args.get("interval", "1d")
@@ -53,6 +53,12 @@ def get_timeseries(symbol: str):
             limit=request.args.get("limit"),
         )
 
+        last_refreshed = get_last_refreshed(conn, inst["id"], interval)
+        meta = {
+            "cached": bool(last_refreshed),
+            "last_refreshed": last_refreshed,
+        }
+
         # Lightweight serialization
         records = [
             {
@@ -66,7 +72,7 @@ def get_timeseries(symbol: str):
             }
             for r in df.to_dict(orient="records")
         ]
-        return jsonify({"symbol": symbol_upper, "interval": interval, "rows": records})
+        return jsonify({"symbol": symbol_upper, "interval": interval, "rows": records, "meta": meta})
 
     except HTTPException:
         raise  # re-raise HTTP errors
