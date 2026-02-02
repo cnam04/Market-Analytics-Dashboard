@@ -130,10 +130,10 @@ def test_timeseries_placeholder_response():
     app = create_app(testing=True)
     client = app.test_client()
 
-    r = client.get("/timeseries/ZZZZ")
+    r = client.get("/timeseries/XLE")
     assert r.status_code == 200
     j = r.get_json()
-    assert j["symbol"] == "ZZZZ"
+    assert j["symbol"] == "XLE"
     assert isinstance(j["rows"], list)
 
 
