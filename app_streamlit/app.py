@@ -11,6 +11,7 @@ from typing import Optional
 import requests
 import streamlit as st
 import pandas as pd
+import plotly.graph_objects as go
 
 # Configuration
 API_BASE_URL = os.environ.get("API_BASE_URL", "http://127.0.0.1:5000")
@@ -68,13 +69,11 @@ def fetch_timeseries(symbol: str, interval: str, start: Optional[str], end: Opti
 
 
 @st.cache_data(ttl=30)
-def fetch_metrics(symbol: str, interval: str, vol_window: int, ma_window: int) -> dict:
+def fetch_metrics(symbol: str, interval: str) -> dict:
     """Fetch metrics from the API (cached for 30 seconds)."""
     try:
         params = {
             "interval": interval,
-            "vol_window": vol_window,
-            "ma_window": ma_window,
         }
         response = requests.get(f"{API_BASE_URL}/metrics/{symbol}", params=params, timeout=5)
         response.raise_for_status()
@@ -95,6 +94,39 @@ def fetch_metrics(symbol: str, interval: str, vol_window: int, ma_window: int) -
     except Exception as exc:
         st.error(f"Failed to fetch metrics: {exc}")
         return {"kpis": {}, "meta": {}}
+
+
+@st.cache_data(ttl=60)
+def get_available_date_range(symbol: str, interval: str) -> tuple[Optional[datetime], Optional[datetime]]:
+    """Get the min and max dates available for a symbol (cached for 60 seconds).
+    
+    Returns:
+        tuple of (min_date, max_date) or (None, None) if no data available.
+    """
+    try:
+        # Fetch all available data without date filters
+        response = requests.get(
+            f"{API_BASE_URL}/timeseries/{symbol}",
+            params={"interval": interval},
+            timeout=5
+        )
+        response.raise_for_status()
+        data = response.json()
+        rows = data.get("rows", [])
+        
+        if not rows:
+            return None, None
+        
+        # Convert to DataFrame to get date range
+        df = pd.DataFrame(rows)
+        df["bar_date"] = pd.to_datetime(df["bar_date"])
+        
+        min_date = df["bar_date"].min().to_pydatetime()
+        max_date = df["bar_date"].max().to_pydatetime()
+        
+        return min_date, max_date
+    except Exception:
+        return None, None
 
 
 
@@ -121,37 +153,36 @@ def main():
         pass  # non-blocking: if seeding fails, just continue
 
     # API Status (top of page)
-    st.subheader("API Status")
     health = fetch_health()
     
     status = health.get("status", "unknown")
     if status == "ok":
-        st.success(f"✓ API is {status}")
+        pass
     elif status == "degraded":
+        st.subheader("API Status")
         st.warning(f"⚠ API is {status}")
     else:
+        st.subheader("API Status")
         st.error(f"✗ API error: {health.get('error', 'unknown error')}")
 
-    # Show component checks if available
-    checks = health.get("checks", {})
-    if checks:
-        with st.expander("Component Checks"):
-            for component, details in checks.items():
-                if isinstance(details, dict):
-                    ok = details.get("ok", False)
-                    status_icon = "✓" if ok else "✗"
-                    st.write(f"{status_icon} **{component}**: {ok}")
-                    if not ok and "error" in details:
-                        st.caption(f"Error: {details['error']}")
-                else:
-                    st.write(f"- {component}: {details}")
+    # DEV ONLY: Show component checks if available
+    # checks = health.get("checks", {})
+    # if checks:
+    #     with st.expander("Component Checks"):
+    #         for component, details in checks.items():
+    #             if isinstance(details, dict):
+    #                 ok = details.get("ok", False)
+    #                 status_icon = "✓" if ok else "✗"
+    #                 st.write(f"{status_icon} **{component}**: {ok}")
+    #                 if not ok and "error" in details:
+    #                     st.caption(f"Error: {details['error']}")
+    #             else:
+    #                 st.write(f"- {component}: {details}")
 
-    st.divider()
-
-    # Refresh all data button (main page)
+        # Refresh all data button (main page)
     col_refresh, col_spacer = st.columns([2, 8])
     with col_refresh:
-        if st.button("🔄 Refresh All Data", help="Fetch latest price data for all symbols", use_container_width=True):
+        if st.button("Refresh", help="Fetch latest price data for all symbols", use_container_width=True):
             symbols = fetch_symbols()
             if symbols:
                 progress_bar = st.progress(0)
@@ -188,11 +219,10 @@ def main():
                 status_container.empty()
                 progress_bar.empty()
                 
-                st.success(f"✓ Refresh complete! Inserted: {total_inserted}, Updated: {total_updated}")
+                st.success(f"Refresh complete! Inserted: {total_inserted}, Updated: {total_updated}")
                 if failed:
                     st.warning(f"Failed to fetch: {', '.join(failed)}")
 
-    st.divider()
 
     # Sidebar Controls
     st.sidebar.header("Controls")
@@ -210,16 +240,49 @@ def main():
     
     st.sidebar.divider()
 
-    col1, col2 = st.sidebar.columns(2)
-    with col1:
-        start_date = st.date_input("Start Date", value=datetime.now() - timedelta(days=252))
-    with col2:
-        end_date = st.date_input("End Date", value=datetime.now())
+    # Get available date range for the selected symbol
+    min_date, max_date = get_available_date_range(selected_symbol, interval)
     
-    # Window settings for metrics
-    st.sidebar.subheader("Metrics Windows")
-    vol_window = st.sidebar.slider("Volatility Window (days)", min_value=5, max_value=60, value=20, step=5)
-    ma_window = st.sidebar.slider("MA Window (days)", min_value=5, max_value=60, value=20, step=5)
+    if min_date and max_date:
+        # Set default dates within available range
+        default_start = max(min_date, max_date - timedelta(days=252))
+        default_end = max_date
+        
+        col1, col2 = st.sidebar.columns(2)
+        with col1:
+            start_date = st.date_input(
+                "Start Date",
+                value=default_start,
+                min_value=min_date.date(),
+                max_value=max_date.date()
+            )
+        with col2:
+            end_date = st.date_input(
+                "End Date",
+                value=default_end,
+                min_value=min_date.date(),
+                max_value=max_date.date()
+            )
+        
+        # Show available date range
+        st.sidebar.caption(f"Available data: {min_date.strftime('%Y-%m-%d')} to {max_date.strftime('%Y-%m-%d')}")
+        
+        # Validate date range
+        if start_date > end_date:
+            st.sidebar.error("⚠️ Start date must be before end date")
+    else:
+        st.sidebar.warning("No data available for date range selection")
+        # Fallback to unrestricted date inputs
+        col1, col2 = st.sidebar.columns(2)
+        with col1:
+            start_date = st.date_input("Start Date", value=datetime.now() - timedelta(days=252))
+        with col2:
+            end_date = st.date_input("End Date", value=datetime.now())
+    
+    # # TODO: Fix window settings for metrics
+    # st.sidebar.subheader("Metrics Windows")
+    # vol_window = st.sidebar.slider("Volatility Window (days)", min_value=5, max_value=60, value=20, step=5)
+    # ma_window = st.sidebar.slider("MA Window (days)", min_value=5, max_value=60, value=20, step=5)
     
     # Toggle for components
     show_timeseries = st.sidebar.checkbox("Show Timeseries", value=True)
@@ -233,22 +296,19 @@ def main():
         
         start_str = start_date.isoformat() if start_date else None
         end_str = end_date.isoformat() if end_date else None
-
         # Metrics Section
         if show_metrics:
             st.subheader("Metrics")
-            metrics_data = fetch_metrics(selected_symbol, interval, vol_window, ma_window)
+            metrics_data = fetch_metrics(selected_symbol, interval)
             
             if metrics_data.get("kpis"):
                 kpis = metrics_data["kpis"]
                 meta = metrics_data.get("meta", {})
                 
                 # Show cache status
-                if meta.get("cached"):
-                    st.caption(f"✓ Cached as of {meta.get('last_refreshed', 'unknown')}")
-                else:
+                if not meta.get("cached"):
                     st.caption("No cached data")
-                
+                    
                 # KPI cards
                 col1, col2, col3, col4, col5 = st.columns(5)
                 with col1:
@@ -276,16 +336,36 @@ def main():
                 meta = ts_data.get("meta", {})
                 
                 # Show cache status
-                if meta.get("cached"):
-                    st.caption(f"✓ Cached as of {meta.get('last_refreshed', 'unknown')}")
-                else:
+                if not meta.get("cached"):
                     st.caption("No cached data")
+                   
                 
                 # Convert to DataFrame and plot
                 df = pd.DataFrame(rows)
                 if not df.empty:
                     df["bar_date"] = pd.to_datetime(df["bar_date"])
-                    st.line_chart(df.set_index("bar_date")["close"])
+                    
+                    # Create candlestick chart with zoom disabled
+                    fig = go.Figure(data=[go.Candlestick(
+                        x=df["bar_date"],
+                        open=df["open"],
+                        high=df["high"],
+                        low=df["low"],
+                        close=df["close"]
+                    )])
+                    
+                    fig.update_xaxes(fixedrange=False)
+                    fig.update_yaxes(fixedrange=True)
+                    
+                    fig.update_layout(
+                        title=f"{selected_symbol} Price History",
+                        yaxis_title="Price (USD)",
+                        xaxis_title="Date",
+                        template="plotly_white",
+                        height=500
+                    )
+                    
+                    st.plotly_chart(fig, use_container_width=True)
                     
                     # Show table
                     with st.expander("View Data Table"):
